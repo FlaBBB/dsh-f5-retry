@@ -1,0 +1,46 @@
+{
+  "name": "dsh-f5-retry",
+  "version": "0.1.0",
+  "description": "F5 retries the last failed generation in DeepSeek Harness, the way oh-my-pi does.",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-shortcuts",
+        "@deepseek-ai/dsh-client-locale"
+      ]
+    }
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.cjs"
+  },
+  "keywords": [
+    "dsh-plugin",
+    "deepseek-harness",
+    "shortcut",
+    "retry",
+    "f5"
+  ],
+  "license": "MIT",
+  "private": false,
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/FlaBBB/dsh-f5-retry.git"
+  },
+  "homepage": "https://github.com/FlaBBB/dsh-f5-retry#readme",
+  "bugs": {
+    "url": "https://github.com/FlaBBB/dsh-f5-retry/issues"
+  }
+}
