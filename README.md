@@ -10,7 +10,7 @@ the transcript itself is informational: a red status row with a title and the pr
 This plugin adds both halves:
 
 - **a Retry button on the failed turn**, inside the transcript row, where the reader is already looking;
-- **F5**, bound on every device profile, editable in **Settings → Shortcuts** as *Retry the failed request*.
+- **F5**, on every device profile, listed in **Settings → Shortcuts** as *Retry the failed request*.
 
 ## How it retries, and why that way
 
@@ -75,10 +75,19 @@ does three things:
 
 Restart the profile afterwards. `./uninstall.sh` reverses all three.
 
-## Change the key
+## Why F5 is not rebindable
 
-Settings → Shortcuts lists the command as *Retry the failed request*. Pick another binding there; the plugin
-declares F5 as the default only, so an override survives restarts and updates.
+`ShortcutRegistry.register` refuses any default without a non-shift modifier — F5 alone fails validation with
+`Reserved shortcut default`, and plugin defaults are validated for every runtime and platform, so no plugin can
+offer it as a configurable default. `registerFixed` is catalog-only, so the plugin does two things instead:
+
+1. registers F5 as a **fixed** entry, which is what makes it appear in Settings → Shortcuts and warns anyone who
+   tries to bind F5 elsewhere;
+2. matches the key with its own capture-phase `keydown` listener, calling `preventDefault()` when it handles the
+   gesture — that is what stops the Web client from reloading the page.
+
+The same rule makes bare function keys unusable for every shipped command: no DSH shortcut binds an F-key. F5 is
+exact — `Ctrl+F5`, `Shift+F5`, and auto-repeat are left to whoever asked for them.
 
 ## Layout
 
@@ -100,7 +109,8 @@ node --test test/*.test.cjs
 ```
 
 The tests load `client.js` through `vm` with a stub `window.__ModuleLoader__` — the same entry the shell uses — and
-cover the shortcut registration, the F5 defaults, every guard, and the wire call.
+cover the fixed catalog entry, the keydown listener (including that it suppresses the browser default), the
+turn-tail button, every guard, and the wire call.
 
 ## License
 

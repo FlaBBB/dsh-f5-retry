@@ -234,6 +234,26 @@
   function noop() {}
 
   /**
+   * Is this the bare F5 gesture?
+   *
+   * Deliberately exact: a modified F5 (browser devtools, a composition's own
+   * chord) belongs to whoever asked for the modifier, and an auto-repeat F5
+   * must not queue a second retry.
+   * @param event - keydown event.
+   * @returns true for F5 with no modifier, not repeating.
+   */
+  function isRetryKey(event) {
+    return (
+      event.code === 'F5' &&
+      event.ctrlKey !== true &&
+      event.metaKey !== true &&
+      event.altKey !== true &&
+      event.shiftKey !== true &&
+      event.repeat !== true
+    )
+  }
+
+  /**
    * Send the empty prompt that retries, after re-checking the guards at click
    * time: the button is rendered from a projection snapshot, and the agent may
    * have started work between that render and the click.
@@ -304,6 +324,7 @@
     retryDecision,
     resolveRetry,
     createRetryAction,
+    isRetryKey,
   }
 
   if (typeof module !== 'undefined' && module !== null && typeof module === 'object') module.exports = api
@@ -328,18 +349,40 @@
                 ),
               PACKAGE_ID + ': failed-turn button',
             )
+            // F5 cannot be a configurable default: ShortcutRegistry.register
+            // rejects any default without a non-shift modifier
+            // ("Reserved shortcut default"), and bindings created by a plugin
+            // are validated for every runtime and platform. Fixed commands are
+            // catalog-only, so this row exists to show F5 in Settings and to
+            // warn a user who tries to bind it elsewhere - the key itself is
+            // matched by the listener below.
+            ctx.effect(
+              () =>
+                ctx.shortcuts.registerFixed({
+                  id: 'conversation.retry',
+                  label: () => t('label'),
+                  keys: ['F5'],
+                  group: 'conversation',
+                  bindings: [{ code: 'F5', modifiers: [] }],
+                }),
+              PACKAGE_ID + ': shortcut catalog',
+            )
+            // The dispatcher only routes configurable commands, so F5 gets its
+            // own listener in the capture phase: preventing the default there
+            // is what stops the Web client from reloading the page, and
+            // consuming a handled gesture keeps it away from other listeners.
             ctx.effect(() => {
-              const dispose = ctx.shortcuts.register({
-                id: 'conversation.retry',
-                label: () => t('label'),
-                aliases: ['retry', 'retry request', 'retry turn', 'f5'],
-                defaults: DEFAULTS,
-                regions: ['page', 'editable'],
-                modals: [],
-                resolve: context => resolveRetry(ctx, context.target),
-              })
-              return dispose
-            }, PACKAGE_ID + ': shortcut')
+              const onKeyDown = event => {
+                if (!isRetryKey(event)) return
+                const resolution = resolveRetry(ctx, event.target)
+                if (resolution.status !== 'handled') return
+                event.preventDefault()
+                event.stopPropagation()
+                resolution.run()
+              }
+              document.addEventListener('keydown', onKeyDown, true)
+              return () => document.removeEventListener('keydown', onKeyDown, true)
+            }, PACKAGE_ID + ': F5 listener')
           },
         }
       },

@@ -22,16 +22,22 @@ const SOURCE = fs.readFileSync(path.join(__dirname, '..', 'client.js'), 'utf8')
  */
 function load() {
   const registered = []
+  const listeners = []
   const sandbox = {
     window: { __ModuleLoader__: { load: module => registered.push(module) } },
     module: { exports: {} },
-    document: undefined,
+    document: {
+      activeElement: null,
+      querySelectorAll: () => [],
+      addEventListener: (type, handler) => listeners.push({ type, handler }),
+      removeEventListener: () => {},
+    },
     console,
   }
   sandbox.globalThis = sandbox
   vm.createContext(sandbox)
   vm.runInContext(SOURCE, sandbox, { filename: 'client.js' })
-  return { api: sandbox.module.exports, registered, sandbox }
+  return { api: sandbox.module.exports, registered, sandbox, listeners }
 }
 
 /** A binding whose projections and snapshot the test controls. */
@@ -98,6 +104,7 @@ function boot({ bindings = {} } = {}) {
   assert.deepEqual([...client.inject], ['shortcuts', 'locale', 'slots'])
   const effects = []
   const shortcuts = []
+  const fixed = []
   const slots = []
   const slotsInjected = []
   const locale = {
@@ -110,7 +117,10 @@ function boot({ bindings = {} } = {}) {
   }
   const ctx = {
     locale,
-    shortcuts: { register: command => (shortcuts.push(command), () => {}) },
+    shortcuts: {
+      register: command => (shortcuts.push(command), () => {}),
+      registerFixed: command => (fixed.push(command), () => {}),
+    },
     slots: {
       inject: (name, run) => {
         slotsInjected.push(name)
@@ -128,7 +138,7 @@ function boot({ bindings = {} } = {}) {
     get: name => (name === 'sessions' ? { binding: id => bindings[id] } : undefined),
   }
   client.apply(ctx)
-  return { shortcuts, slots, slotsInjected, effects, ctx }
+  return { shortcuts, fixed, slots, slotsInjected, effects, ctx }
 }
 
 test('the inline Retry control joins the turn-tail slot', () => {
@@ -141,28 +151,71 @@ test('the inline Retry control joins the turn-tail slot', () => {
   assert.equal(typeof component, 'function')
 })
 
-test('the shortcut is F5 on every device profile', () => {
-  const { shortcuts } = boot()
-  assert.equal(shortcuts.length, 1)
-  const [command] = shortcuts
+test('F5 is a fixed catalog entry, not a configurable default', () => {
+  const { fixed, shortcuts } = boot()
+  assert.deepEqual(shortcuts, [], 'register() would throw: F5 needs a modifier')
+  assert.equal(fixed.length, 1)
+  const [command] = fixed
   assert.equal(command.id, 'conversation.retry')
+  assert.deepEqual([...command.keys], ['F5'])
   assert.equal(typeof command.label(), 'string')
   assert.ok(command.label().length > 0)
-  for (const profile of [
-    'desktop:macos',
-    'desktop:windows',
-    'desktop:linux',
-    'web:macos',
-    'web:windows',
-    'web:linux',
-  ]) {
-    // VM-realm objects: compare fields, not prototypes.
-    assert.equal(command.defaults[profile].code, 'F5', profile)
-    assert.equal(command.defaults[profile].modifiers.length, 0, profile)
-  }
-  assert.deepEqual([...command.regions], ['page', 'editable'])
-  assert.deepEqual([...command.modals], [])
-  assert.ok(command.aliases.includes('retry'))
+  assert.equal(command.bindings.length, 1)
+  assert.equal(command.bindings[0].code, 'F5')
+  assert.equal(command.bindings[0].modifiers.length, 0)
+})
+
+test('the F5 listener consumes the key and retries', () => {
+  const { registered, listeners, sandbox } = load()
+  const calls = []
+  const ctxSessions = { binding: id => (id === 'session-1' ? binding({ calls }) : undefined) }
+  const module = registered[0]
+  const client = module.factory(name => (name === 'react' ? FAKE_REACT : undefined))
+  const effects = []
+  client.apply({
+    locale: { bind: () => key => key, register: () => () => {} },
+    shortcuts: { register: () => () => {}, registerFixed: () => () => {} },
+    slots: { inject: (name, run) => run(), register: () => () => {} },
+    effect: (run, label) => {
+      effects.push(label)
+      return run()
+    },
+    get: name => (name === 'sessions' ? ctxSessions : undefined),
+  })
+  const keydown = listeners.find(listener => listener.type === 'keydown')
+  assert.ok(keydown, 'a keydown listener is installed')
+  assert.equal(keydown.handler.length, 1)
+
+  // The conversation root the event bubbles from.
+  sandbox.document.activeElement = null
+  const element = { closest: () => ({ getAttribute: () => 'session-1' }) }
+  let prevented = 0
+  let stopped = 0
+  keydown.handler({
+    code: 'F5',
+    ctrlKey: false,
+    metaKey: false,
+    altKey: false,
+    shiftKey: false,
+    repeat: false,
+    target: element,
+    preventDefault: () => (prevented += 1),
+    stopPropagation: () => (stopped += 1),
+  })
+  assert.equal(prevented, 1, 'the browser default is suppressed')
+  assert.equal(stopped, 1)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].mode, 'queue')
+})
+
+test('a modified or repeated F5 is left alone', () => {
+  const { api } = load()
+  const base = { code: 'F5', ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, repeat: false }
+  assert.equal(api.isRetryKey(base), true)
+  assert.equal(api.isRetryKey({ ...base, ctrlKey: true }), false)
+  assert.equal(api.isRetryKey({ ...base, shiftKey: true }), false)
+  assert.equal(api.isRetryKey({ ...base, repeat: true }), false)
+  assert.equal(api.isRetryKey({ ...base, code: 'F4' }), false)
 })
 
 test('the session comes from the focused conversation', () => {
