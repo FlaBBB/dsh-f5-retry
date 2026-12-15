@@ -80,18 +80,26 @@ function clientCtx(bindings) {
   }
 }
 
+/** A React stand-in: elements are plain data, so components are testable. */
+const FAKE_REACT = {
+  createElement: (type, props, ...children) => ({ type, props, children }),
+}
+
 /** Boot the client module the way the shell does. */
-function boot({ bindings = {}, register } = {}) {
+function boot({ bindings = {} } = {}) {
   const { registered } = load()
   assert.equal(registered.length, 1, 'one module registration')
   const module = registered[0]
   assert.equal(module.id, 'dsh-f5-retry', 'module id matches the package name')
-  const client = module.factory(() => {
-    throw new Error('the plugin requires no other module')
+  const client = module.factory(name => {
+    if (name === 'react') return FAKE_REACT
+    throw new Error('unexpected require: ' + name)
   })
-  assert.deepEqual([...client.inject], ['shortcuts', 'locale'])
+  assert.deepEqual([...client.inject], ['shortcuts', 'locale', 'slots'])
   const effects = []
   const shortcuts = []
+  const slots = []
+  const slotsInjected = []
   const locale = {
     bind: ns => key => ns + ':' + key,
     register: (ns, copy) => {
@@ -103,6 +111,16 @@ function boot({ bindings = {}, register } = {}) {
   const ctx = {
     locale,
     shortcuts: { register: command => (shortcuts.push(command), () => {}) },
+    slots: {
+      inject: (name, run) => {
+        slotsInjected.push(name)
+        return run()
+      },
+      register: (spec, component) => {
+        slots.push({ spec, component })
+        return () => {}
+      },
+    },
     effect: (run, label) => {
       effects.push(label)
       return run()
@@ -110,9 +128,18 @@ function boot({ bindings = {}, register } = {}) {
     get: name => (name === 'sessions' ? { binding: id => bindings[id] } : undefined),
   }
   client.apply(ctx)
-  if (register !== undefined) shortcuts.push(register)
-  return { shortcuts, effects, ctx }
+  return { shortcuts, slots, slotsInjected, effects, ctx }
 }
+
+test('the inline Retry control joins the turn-tail slot', () => {
+  const { slots, slotsInjected } = boot()
+  assert.deepEqual(slotsInjected, ['conversation.chat.turnTail'])
+  assert.equal(slots.length, 1, 'one turn-tail entry')
+  const [{ spec, component }] = slots
+  assert.equal(spec.name, 'conversation.chat.turnTail')
+  assert.equal(spec.id, 'retry')
+  assert.equal(typeof component, 'function')
+})
 
 test('the shortcut is F5 on every device profile', () => {
   const { shortcuts } = boot()
@@ -214,4 +241,60 @@ test('an unknown session is consumed without sending', () => {
   const resolution = api.resolveRetry(clientCtx({}), element('gone'))
   assert.equal(resolution.status, 'handled')
   resolution.run()
+})
+
+// ---- inline button -------------------------------------------------------
+
+/** Props the turn-tail slot hands its entries. */
+function tailProps({ seq, sessionId = 'session-1', failureSeq, running = false }) {
+  return {
+    seq,
+    sessionId,
+    useProjection: name => (name === 'conversationContinuation' ? failureSeq : undefined),
+    useSession: selector => selector({ running }),
+  }
+}
+
+test('the failed turn gets an inline Retry button', () => {
+  const { api } = load()
+  const calls = []
+  const component = api.createRetryAction({
+    ctx: clientCtx({ 'session-1': binding({ calls }) }),
+    React: FAKE_REACT,
+    t: key => key,
+  })
+  const element = component(tailProps({ seq: 42, failureSeq: 42 }))
+  assert.equal(element.type, 'button')
+  assert.equal(element.children[0], 'button')
+  assert.equal(element.props.title, 'buttonHint')
+  element.props.onClick()
+  assert.equal(calls.length, 1, 'one empty prompt')
+  assert.equal(calls[0].mode, 'queue')
+  assert.equal(calls[0].content.length, 0)
+})
+
+test('other turns stay unadorned', () => {
+  const { api } = load()
+  const component = api.createRetryAction({
+    ctx: clientCtx({}),
+    React: FAKE_REACT,
+    t: key => key,
+  })
+  assert.equal(component(tailProps({ seq: 41, failureSeq: 42 })), null, 'different seq')
+  assert.equal(component(tailProps({ seq: 42, failureSeq: null })), null, 'no failure')
+  assert.equal(component(tailProps({ seq: 42, failureSeq: 42, running: true })), null, 'agent busy')
+})
+
+test('a click re-checks the guards before sending', () => {
+  const { api } = load()
+  const calls = []
+  const busy = binding({ calls, session: { running: true } })
+  const component = api.createRetryAction({
+    ctx: clientCtx({ 'session-1': busy }),
+    React: FAKE_REACT,
+    t: key => key,
+  })
+  const element = component(tailProps({ seq: 42, failureSeq: 42 }))
+  element.props.onClick()
+  assert.equal(calls.length, 0, 'a race with a starting turn sends nothing')
 })

@@ -53,17 +53,43 @@
   const COPY = {
     en: {
       label: 'Retry the failed request',
+      button: 'Retry',
+      buttonHint: 'Send the failed request again',
       idle: 'Nothing to retry: the last turn did not fail.',
       busy: 'The agent is still working.',
       gone: 'That conversation is no longer open.',
     },
     zh: {
       label: '重试失败的请求',
+      button: '重试',
+      buttonHint: '重新发送失败的请求',
       idle: '没有可重试的内容：上一轮没有失败。',
       busy: '智能体仍在工作。',
       gone: '该会话已不再打开。',
     },
   }
+
+  /**
+   * The inline control's look: a compact ghost button that inherits the
+   * conversation's typography and colour, so it reads as part of the failed
+   * row rather than as a foreign widget.
+   */
+  const BUTTON_STYLE = Object.freeze({
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: '6px',
+    marginTop: '6px',
+    padding: '2px 10px',
+    font: 'inherit',
+    fontSize: '0.85em',
+    lineHeight: '1.6',
+    color: 'inherit',
+    background: 'transparent',
+    border: '1px solid currentColor',
+    borderRadius: '999px',
+    opacity: '0.8',
+    cursor: 'pointer',
+  })
 
   /**
    * Physical `code` values, not generated `key` values: F5 has the same code on
@@ -207,19 +233,101 @@
   /** A resolved action that does nothing: F5 is consumed, no work is sent. */
   function noop() {}
 
-  const api = { PACKAGE_ID, NS, SESSION_ATTR, DEFAULTS, COPY, sessionIdFrom, retryDecision, resolveRetry }
+  /**
+   * Send the empty prompt that retries, after re-checking the guards at click
+   * time: the button is rendered from a projection snapshot, and the agent may
+   * have started work between that render and the click.
+   * @param ctx - client root context.
+   * @param sessionId - the conversation the row belongs to.
+   * @returns nothing.
+   */
+  function sendRetry(ctx, sessionId) {
+    const sessions = ctx.get('sessions')
+    const binding = sessions === undefined || sessions === null ? undefined : sessions.binding(sessionId)
+    if (binding === undefined || binding === null) return
+    if (retryDecision(binding).kind !== 'ready') return
+    const sent = binding.session.prompt([], 'queue')
+    if (sent !== undefined && sent !== null && typeof sent.catch === 'function') {
+      sent.catch(error => {
+        console.warn(PACKAGE_ID + ': retry was refused — ' + String(error))
+      })
+    }
+  }
+
+  /**
+   * Build the inline Retry control for the `conversation.chat.turnTail` slot.
+   *
+   * The failure projection holds the `turn/end` seq of the last turn that
+   * failed; the tail row is handed the same seq for its turn (a failed turn has
+   * no finalized assistant, so the owner passes the turn/end seq through). The
+   * button therefore renders on exactly the failed turn, and a stale projection
+   * cannot decorate an older turn.
+   * @param deps - `{ctx, React, t}` from the mounting plugin.
+   * @returns a function component.
+   */
+  function createRetryAction(deps) {
+    const { ctx, React, t } = deps
+    return function RetryAction(props) {
+      const failureSeq = props.useProjection(CONTINUATION)
+      const running = props.useSession(snapshot => snapshot.running) === true
+      if (failureSeq === undefined || failureSeq === null) return null
+      if (props.seq !== failureSeq || running) return null
+      // Session-scope entries are handed their Session; the DOM fallback keeps
+      // the button working if a composition stops passing it, at the cost of a
+      // query only on that path.
+      const sessionId = props.sessionId === undefined || props.sessionId === null
+        ? sessionIdFrom(null)
+        : props.sessionId
+      if (sessionId === undefined) return null
+      return React.createElement(
+        'button',
+        {
+          type: 'button',
+          style: BUTTON_STYLE,
+          title: t('buttonHint'),
+          'aria-label': t('buttonHint'),
+          onClick: () => sendRetry(ctx, sessionId),
+        },
+        t('button'),
+      )
+    }
+  }
+
+  const api = {
+    PACKAGE_ID,
+    NS,
+    SESSION_ATTR,
+    DEFAULTS,
+    COPY,
+    BUTTON_STYLE,
+    sessionIdFrom,
+    retryDecision,
+    resolveRetry,
+    createRetryAction,
+  }
 
   if (typeof module !== 'undefined' && module !== null && typeof module === 'object') module.exports = api
 
   if (typeof window !== 'undefined' && window !== null && window.__ModuleLoader__) {
     window.__ModuleLoader__.load({
       id: PACKAGE_ID,
-      factory() {
+      factory(require) {
         return {
-          inject: ['shortcuts', 'locale'],
+          inject: ['shortcuts', 'locale', 'slots'],
           apply(ctx) {
+            const React = require('react')
             const t = ctx.locale.bind(NS)
             ctx.effect(() => ctx.locale.register(NS, COPY), PACKAGE_ID + ': dictionaries')
+            ctx.effect(
+              () =>
+                ctx.slots.inject('conversation.chat.turnTail', () =>
+                  ctx.slots.register(
+                    { name: 'conversation.chat.turnTail', id: 'retry', order: 50, locale: NS },
+                    createRetryAction({ ctx, React, t }),
+                  ),
+                ),
+              PACKAGE_ID + ': failed-turn button',
+            )
             ctx.effect(() => {
               const dispose = ctx.shortcuts.register({
                 id: 'conversation.retry',

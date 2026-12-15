@@ -3,10 +3,14 @@
 Press **F5** to retry the last failed generation in [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness),
 the way oh-my-pi does it.
 
-Stock DSH already retries a failed request on its own (`dsh-llm-retry`) and already gives the failure a button:
-when a turn ends in error the composer's primary action becomes **Retry**. What it does not give it is a key.
-This plugin adds one — `conversation.retry`, bound to F5 on every device profile, editable in
-**Settings → Shortcuts** as *Retry the failed request*.
+Stock DSH already retries a failed request on its own (`dsh-llm-retry`) and already gives the failure a button —
+but only in the composer, where the primary action turns into **Retry** while it stays empty. The failed turn in
+the transcript itself is informational: a red status row with a title and the provider message, no action.
+
+This plugin adds both halves:
+
+- **a Retry button on the failed turn**, inside the transcript row, where the reader is already looking;
+- **F5**, bound on every device profile, editable in **Settings → Shortcuts** as *Retry the failed request*.
 
 ## How it retries, and why that way
 
@@ -19,6 +23,20 @@ whose last request failed".
 `SessionBinding.session.prompt(content, mode)` is the public client call behind that submit. The plugin therefore
 calls `prompt([], 'queue')` — the same wire call, no private access to the InputBar's hub, no synthetic clicks.
 
+## Where the button lives
+
+The transcript's failed turn is a `turn-error` node, and the plugin does not replace that renderer — it contributes
+to the **turn tail**, the `conversation.chat.turnTail` list every completed or failed turn ends with. The entry
+renders only when the failure projection's sequence equals the tail's own sequence:
+
+```js
+useProjection('conversationContinuation') === props.seq   // the turn that failed, and no other
+```
+
+That sequence is the `turn/end` event's seq on both sides: the projection stores it when a turn fails, and the tail
+row is handed `turn/end`'s seq for its turn. A stale failure therefore cannot decorate an older turn, and a
+successful turn shows nothing.
+
 ## What it refuses to do
 
 The Retry button is gated, and so is the key. The plugin mirrors the guards a shortcut can observe, so F5 never
@@ -29,8 +47,11 @@ races work that is already moving:
 | Last turn succeeded (no `conversationContinuation` seq) | consumed, nothing sent |
 | Agent running, a subagent attached, a submission pending | consumed, nothing sent |
 | A human message queued in `next-step` or `next-turn` | consumed, nothing sent |
-| Conversation closed, released, or removed | consumed, nothing sent |
+| Conversation closed, released, removed | consumed, nothing sent |
 | No conversation under focus, and not exactly one mounted | passed through |
+
+The button applies the same guards, at render time and again at click time — the agent may start a turn between the
+two, and a retry racing a fresh turn is exactly the case that must send nothing.
 
 F5 is consumed whenever a conversation is present, including when nothing can be retried. In the Web client the
 browser default for F5 is a full page reload, which must never be one keystroke away from a failed turn.
@@ -63,14 +84,14 @@ declares F5 as the default only, so an override survives restarts and updates.
 
 ```text
 index.js        host half: an empty loader row (the client bundle needs a mounted package)
-client.js       the shortcut: resolve the conversation, gate, send the empty prompt
+client.js       the failed-turn button and the F5 shortcut, sharing one guarded send
 test/           unit tests over the shipped client.js, run in a VM with a fake module loader
 install.sh      link + declare + patch
 uninstall.sh    unpatch + undeclare + unlink
 ```
 
-`package.json` carries the shell's contract: `exports["./client"]` plus `dsh.client.platform = "web"` and the two
-client packages it injects (`dsh-client-shortcuts`, `dsh-client-locale`).
+`package.json` carries the shell's contract: `exports["./client"]` plus `dsh.client.platform = "web"` and the three
+client packages it injects (`dsh-client-shortcuts`, `dsh-client-locale`, `dsh-client-ui-slots`).
 
 ## Test
 
